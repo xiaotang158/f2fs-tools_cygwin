@@ -44,6 +44,22 @@ jobs:
           
           echo "=== 清理旧文件 ==="
           make clean || true
+          
+          echo "=== 修复 Cygwin sparse 兼容性 ==="
+          FILE="sparse/output_file.cpp"
+          
+          # 防止 O_BINARY 重定义
+          sed -i 's/^#define O_BINARY 0/#ifndef O_BINARY\n#define O_BINARY 0\n#endif/' "$FILE"
+          
+          # 替换 Linux 64 位专用接口
+          sed -i \
+            -e 's/off64_t/off_t/g' \
+            -e 's/lseek64(/lseek(/g' \
+            -e 's/ftruncate64(/ftruncate(/g' \
+            "$FILE"
+          
+          echo "=== 检查补丁 ==="
+          grep -nE 'O_BINARY|off64_t|lseek64|ftruncate64' "$FILE"
           rm -rf bin obj
           
           echo "=== 先单独编译所有依赖库 ==="
@@ -59,7 +75,7 @@ jobs:
           ls -l sparse/.lib/
           
           echo "=== 编译主程序（去掉 -stdlib=libc++）==="
-          make -j1 CXXFLAGS="-std=c++17"   # 先用 -j1 避免并行干扰
+          make -j1 CFLAGS="-D_FILE_OFFSET_BITS=64" CXXFLAGS="-std=c++17 -D_FILE_OFFSET_BITS=64"
           
           echo "=== 最终产物 ==="
           ls -lh bin/
