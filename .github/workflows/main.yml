@@ -13,11 +13,15 @@ jobs:
     name: Build with Cygwin on Windows
     runs-on: windows-latest
 
+    defaults:
+      run:
+        shell: C:\cygwin\bin\bash.exe --login -eo pipefail '{0}'
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
-          submodules: recursive   # 必须：lz4 / zlib 等是 submodule
+          submodules: recursive
 
       - name: Install Cygwin
         uses: cygwin/cygwin-install-action@v4
@@ -38,7 +42,6 @@ jobs:
             git
 
       - name: Build
-        shell: C:\cygwin\bin\bash.exe --login -eo pipefail -c
         run: |
           cd "$GITHUB_WORKSPACE"
           echo "===== Environment ====="
@@ -51,7 +54,6 @@ jobs:
           ls -lh bin/
 
       - name: Verify binaries
-        shell: C:\cygwin\bin\bash.exe --login -eo pipefail -c
         run: |
           cd "$GITHUB_WORKSPACE"
           file bin/make_f2fs.exe bin/fsck.f2fs.exe bin/sload_f2fs.exe || true
