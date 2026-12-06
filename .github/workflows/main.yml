@@ -1,74 +1,117 @@
-# .github/workflows/build-cygwin.yml
-name: Build f2fs-tools (Windows + Cygwin)
+name: Build F2FS Tools (Cygwin)
 
 on:
   push:
-    branches: [ main, master ]
   pull_request:
-    branches: [ main, master ]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
-  build-cygwin:
-    name: Build with Cygwin on Windows
+  build:
+    name: Windows x86_64 / Cygwin
     runs-on: windows-latest
 
     defaults:
       run:
-        shell: C:\cygwin\bin\bash.exe --login -eo pipefail '{0}'
+        shell: D:\cygwin\bin\bash.exe --login -o igncr -eo pipefail '{0}'
 
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-        with:
-          submodules: recursive
+      - name: Configure Git line endings
+        shell: pwsh
+        run: git config --global core.autocrlf input
 
-      - name: Install Cygwin
-        uses: cygwin/cygwin-install-action@v4
+      - name: Checkout source
+        uses: actions/checkout@v6
+
+      - name: Install Cygwin and build dependencies
+        uses: cygwin/cygwin-install-action@v6
         with:
           platform: x86_64
-          packages: >
+          install-dir: 'D:\cygwin'
+          packages: |
             make
-            clang
-            clang++
             cmake
+            clang
+            llvm
+            libc++-devel
             libiconv-devel
             libpcre-devel
-            libuuid-devel
-            pkg-config
-            autoconf
-            automake
-            libtool
-            git
 
-      - name: Build
+      - name: Check build environment
         run: |
-          cd "$GITHUB_WORKSPACE"
-          echo "===== Environment ====="
+          set -euxo pipefail
+          echo "Cygwin:"
           uname -a
+          echo "Compiler versions:"
           clang --version
-          make --version
-          echo "===== Start building ====="
-          make -j$(nproc)
-          echo "===== Build finished ====="
-          ls -lh bin/
+          clang++ --version
+          llvm-ar --version
+          llvm-strip --version
+          make --version | sed -n '1p'
 
-      - name: Verify binaries
+      - name: Build F2FS tools
         run: |
-          cd "$GITHUB_WORKSPACE"
-          file bin/make_f2fs.exe bin/fsck.f2fs.exe bin/sload_f2fs.exe || true
-          ./bin/make_f2fs.exe -V || true
-          ./bin/fsck.f2fs.exe -V || true
-          ls -lh bin/
+          set -euxo pipefail
 
-      - name: Upload artifacts
-        uses: actions/upload-artifact@v4
+          if [[ ! -f Makefile ]]; then
+            echo "::error::Makefile was not found in the repository root."
+            exit 1
+          fi
+
+          # The repository's custom Makefile detects Cygwin and sets the
+          # Windows compatibility flags / .exe suffix itself.
+          make -j2
+
+      - name: Collect and verify binaries
+        run: |
+          set -euxo pipefail
+
+          required_bins=(
+            "bin/make_f2fs.exe"
+            "bin/fsck.f2fs.exe"
+            "bin/sload_f2fs.exe"
+          )
+
+          for file in "${required_bins[@]}"; do
+            if [[ ! -f "$file" ]]; then
+              echo "::error::Expected build output was not generated: $file"
+              echo "Files currently present under bin/:"
+              find bin -maxdepth 2 -type f -print 2>/dev/null || true
+              exit 1
+            fi
+          done
+
+          # Include the Cygwin runtime DLL in the downloadable package.
+          # Prefer the copy produced by the project's Makefile; use the
+          # installed runtime as a fallback if the Makefile did not copy it.
+          mkdir -p dist
+          cp -a bin/. dist/
+          if [[ ! -f dist/cygwin1.dll ]]; then
+            cp /usr/bin/cygwin1.dll dist/cygwin1.dll
+          fi
+
+          {
+            echo "commit=${GITHUB_SHA}"
+            echo "build_date_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo "compiler=$(clang --version | sed -n '1p')"
+          } > dist/build-info.txt
+
+          echo "Packaged files:"
+          find dist -maxdepth 2 -type f -printf '%P (%s bytes)\n' | sort
+
+      - name: Upload Windows binaries
+        uses: actions/upload-artifact@v7
         with:
-          name: f2fs-tools-cygwin-windows
-          path: |
-            bin/make_f2fs.exe
-            bin/fsck.f2fs.exe
-            bin/sload_f2fs.exe
-            bin/cygwin1.dll
+          name: f2fs-tools-cygwin-${{ github.sha }}
+          path: dist/
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 14
+          compression-level: 6
+
+      - name: Print build diagnostics on failure
+        if: failure()
+        run: |
+          echo "Build failed. Recent generated files:"
+          find . -maxdepth 4 -type f \( -name '*.log' -o -name '*.exe' -o -name '*.a' \) -print 2>/dev/null | head -n 300 || true
