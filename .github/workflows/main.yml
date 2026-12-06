@@ -42,7 +42,11 @@ jobs:
         run: |
           cd $GITHUB_WORKSPACE
           
-          echo "=== 先编译依赖库 ==="
+          echo "=== 清理旧文件 ==="
+          make clean || true
+          rm -rf bin obj
+          
+          echo "=== 先单独编译所有依赖库 ==="
           make -C e2fsprog
           make -C base
           make -C sparse
@@ -51,10 +55,13 @@ jobs:
           make -C libcutils
           make -C lz4
           
-          echo "=== 编译主程序 ==="
-          make -j$(nproc) CXXFLAGS="-std=c++17"
+          echo "=== 确认 sparse 库是否生成 ==="
+          ls -l sparse/.lib/
           
-          echo "=== 产物 ==="
+          echo "=== 编译主程序（去掉 -stdlib=libc++）==="
+          make -j1 CXXFLAGS="-std=c++17"   # 先用 -j1 避免并行干扰
+          
+          echo "=== 最终产物 ==="
           ls -lh bin/
 
       - name: Upload artifacts
