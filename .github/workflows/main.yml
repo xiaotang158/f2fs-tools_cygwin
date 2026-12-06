@@ -39,6 +39,7 @@ jobs:
             cmake
             clang
             llvm
+            binutils
             libc++-devel
             libiconv-devel
             libpcre-devel
@@ -74,6 +75,24 @@ jobs:
             echo "Checkout must use: submodules: recursive"
             exit 1
           fi
+
+      - name: Build and verify Android libsparse
+        run: |
+          set -euxo pipefail
+          cd "$(cygpath -u "$GITHUB_WORKSPACE")"
+          echo "Rebuilding libsparse from the checked-out sources"
+          make -C sparse clean
+          make -C sparse AR=ar
+
+          archive="sparse/.lib/libsparse.a"
+          test -s "$archive"
+          echo "Archive members:"
+          ar t "$archive"
+          echo "Required sparse API symbols:"
+          nm -g --defined-only "$archive" | grep -E 'sparse_file_(new|import|write|add_data|add_fill|len|block_size|foreach_chunk)' || {
+            echo "::error::libsparse.a does not export the expected sparse_file_* API symbols."
+            exit 1
+          }
 
       - name: Build F2FS tools
         run: |
