@@ -41,12 +41,21 @@ jobs:
       - name: Build
         run: |
           cd $GITHUB_WORKSPACE
-          echo "=== Building with libstdc++ ==="
-          # 关键点：去掉 -stdlib=libc++
+          
+          echo "=== 先编译依赖库 ==="
+          make -C e2fsprog
+          make -C base
+          make -C sparse
+          make -C liblog
+          make -C libselinux
+          make -C libcutils
+          make -C lz4
+          
+          echo "=== 编译主程序 ==="
           make -j$(nproc) CXXFLAGS="-std=c++17"
-
-      - name: List artifacts
-        run: ls -lh bin/
+          
+          echo "=== 产物 ==="
+          ls -lh bin/
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
