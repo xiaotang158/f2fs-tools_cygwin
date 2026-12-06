@@ -4,7 +4,7 @@ on:
   push:
     branches: [ main, master ]
   pull_request:
-  workflow_dispatch:          # 支持手动触发
+  workflow_dispatch:
 
 jobs:
   build:
@@ -41,16 +41,12 @@ jobs:
       - name: Build
         run: |
           cd $GITHUB_WORKSPACE
-          echo "=== Environment ==="
-          uname -a
-          clang --version
-          make --version
-          echo "=== Building ==="
-          make -j$(nproc)
+          echo "=== Building with libstdc++ ==="
+          # 关键点：去掉 -stdlib=libc++
+          make -j$(nproc) CXXFLAGS="-std=c++17"
 
       - name: List artifacts
-        run: |
-          ls -lh bin/
+        run: ls -lh bin/
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
