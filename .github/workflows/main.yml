@@ -39,9 +39,13 @@ jobs:
             libiconv-devel
             libpcre-devel
 
+      # Cygwin's login bash may start in its home directory rather than the
+      # checkout directory. Every Cygwin run step must cd to the workspace.
       - name: Check build environment
         run: |
           set -euxo pipefail
+          cd "$(cygpath -u "$GITHUB_WORKSPACE")"
+          echo "Repository: $(pwd)"
           echo "Cygwin:"
           uname -a
           echo "Compiler versions:"
@@ -50,23 +54,28 @@ jobs:
           llvm-ar --version
           llvm-strip --version
           make --version | sed -n '1p'
+          test -f Makefile
 
       - name: Build F2FS tools
         run: |
           set -euxo pipefail
+          cd "$(cygpath -u "$GITHUB_WORKSPACE")"
 
+          echo "Repository: $(pwd)"
           if [[ ! -f Makefile ]]; then
-            echo "::error::Makefile was not found in the repository root."
+            echo "::error::Makefile was not found: $(pwd)/Makefile"
+            echo "Top-level files:"
+            ls -la
             exit 1
           fi
 
-          # The repository's custom Makefile detects Cygwin and sets the
-          # Windows compatibility flags / .exe suffix itself.
+          # The project Makefile detects Cygwin and adds Windows flags/.exe suffix.
           make -j2
 
       - name: Collect and verify binaries
         run: |
           set -euxo pipefail
+          cd "$(cygpath -u "$GITHUB_WORKSPACE")"
 
           required_bins=(
             "bin/make_f2fs.exe"
@@ -83,9 +92,6 @@ jobs:
             fi
           done
 
-          # Include the Cygwin runtime DLL in the downloadable package.
-          # Prefer the copy produced by the project's Makefile; use the
-          # installed runtime as a fallback if the Makefile did not copy it.
           mkdir -p dist
           cp -a bin/. dist/
           if [[ ! -f dist/cygwin1.dll ]]; then
@@ -113,5 +119,7 @@ jobs:
       - name: Print build diagnostics on failure
         if: failure()
         run: |
-          echo "Build failed. Recent generated files:"
+          cd "$(cygpath -u "$GITHUB_WORKSPACE")"
+          echo "Build failed. Repository: $(pwd)"
+          echo "Recent generated files:"
           find . -maxdepth 4 -type f \( -name '*.log' -o -name '*.exe' -o -name '*.a' \) -print 2>/dev/null | head -n 300 || true
