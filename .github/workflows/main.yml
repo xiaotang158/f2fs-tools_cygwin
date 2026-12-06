@@ -43,6 +43,7 @@ jobs:
             make
             clang
             libc++-devel
+            python3
             cmake
             libiconv-devel
             libpcre-devel
@@ -71,38 +72,60 @@ jobs:
       # ==========================================
       # 5. 修复 sparse 的 Cygwin 兼容性
       # ==========================================
+
       - name: Patch sparse for Cygwin
         run: |
           set -euo pipefail
 
           FILE="sparse/output_file.cpp"
 
-          test -f "$FILE"
-
-          echo "=== Fix O_BINARY redefinition ==="
-
-          sed -i \
-            's/^#define O_BINARY 0/#ifndef O_BINARY\n#define O_BINARY 0\n#endif/' \
-            "$FILE"
-
-          echo "=== Fix 64-bit file APIs ==="
-
-          sed -i \
-            -e 's/off64_t/off_t/g' \
-            -e 's/lseek64(/lseek(/g' \
-            -e 's/ftruncate64(/ftruncate(/g' \
-            "$FILE"
-
-          echo "=== Verify sparse patch ==="
-
-          if grep -nE 'off64_t|lseek64|ftruncate64' "$FILE"; then
-            echo "ERROR: sparse compatibility patch failed"
+          if [[ ! -f "$FILE" ]]; then
+            echo "ERROR: $FILE not found"
             exit 1
           fi
 
-          grep -n 'O_BINARY' "$FILE"
+          echo "=== Original source ==="
+          grep -nE 'O_BINARY|off64_t|lseek64|ftruncate64' "$FILE" || true
 
-          echo "sparse compatibility patch completed."
+          echo "=== Fix O_BINARY ==="
+
+          python3 - "$FILE" <<'PY'
+          import pathlib
+          import re
+          import sys
+
+          path = pathlib.Path(sys.argv[1])
+          source = path.read_text()
+
+          # 防止 O_BINARY 重定义
+          source = re.sub(
+              r'(?m)^#define\s+O_BINARY\s+0\s*$',
+              '#ifndef O_BINARY\n#define O_BINARY 0\n#endif',
+              source
+          )
+
+          # Cygwin x86_64 使用 64 位 off_t
+          source = re.sub(r'\boff64_t\b', 'off_t', source)
+          source = re.sub(r'\blseek64\s*\(', 'lseek(', source)
+          source = re.sub(r'\bftruncate64\s*\(', 'ftruncate(', source)
+
+          path.write_text(source)
+
+          print("Patch completed.")
+          PY
+
+          echo "=== Patched source ==="
+          grep -nE 'O_BINARY|off64_t|lseek64|ftruncate64' "$FILE" || true
+
+          echo "=== Verify replacement ==="
+
+          if grep -nE '\boff64_t\b|\blseek64[[:space:]]*\(|\bftruncate64[[:space:]]*\(' "$FILE"; then
+            echo "ERROR: old APIs still exist"
+            exit 1
+          fi
+
+          echo "sparse patch verified."
+
 
       # ==========================================
       # 6. 缓存预编译依赖库
