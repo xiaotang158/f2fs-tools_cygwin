@@ -1,4 +1,4 @@
-name: Build F2FS Tools (Cygwin)
+name: Build f2fs-tools (MinGW-w64)
 
 on:
   push:
@@ -9,146 +9,128 @@ permissions:
   contents: read
 
 jobs:
-  build:
-    name: Windows x86_64 / Cygwin
+  build-windows-x64:
+    name: Windows x64 / UCRT64
     runs-on: windows-latest
-
     defaults:
       run:
-        shell: D:\cygwin\bin\bash.exe --login -o igncr -eo pipefail '{0}'
+        shell: msys2 {0}
 
     steps:
-      - name: Configure Git line endings
-        shell: pwsh
-        run: git config --global core.autocrlf input
-
       - name: Checkout source and submodules
-        uses: actions/checkout@v6
+        uses: actions/checkout@v5
         with:
-          # This repository keeps zlib and lz4 as Git submodules.
-          # The Makefile compiles zlib/adler32.c and builds lz4/lib/liblz4.a.
           submodules: recursive
+          fetch-depth: 1
 
-      - name: Install Cygwin and build dependencies
-        uses: cygwin/cygwin-install-action@v6
+      - name: Install MinGW-w64 toolchain
+        uses: msys2/setup-msys2@v2
         with:
-          platform: x86_64
-          install-dir: 'D:\cygwin'
-          packages: |
-            make
-            cmake
-            clang
-            llvm
-            binutils
-            libc++-devel
-            libiconv-devel
-            libpcre-devel
+          msystem: UCRT64
+          update: true
+          install: >-
+            base-devel
+            git
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-binutils
 
-      # Cygwin's login bash may start in its home directory rather than the
-      # checkout directory. Every Cygwin run step must cd to the workspace.
-      - name: Check build environment and submodules
+      - name: Verify native toolchain
         run: |
-          set -euxo pipefail
-          cd "$(cygpath -u "$GITHUB_WORKSPACE")"
-          echo "Repository: $(pwd)"
-          echo "Cygwin:"
-          uname -a
-          echo "Compiler versions:"
-          clang --version
-          clang++ --version
-          llvm-ar --version
-          llvm-strip --version
-          make --version | sed -n '1p'
+          set -euo pipefail
+          echo "=== Compiler ==="
+          gcc --version
+          g++ --version
+          echo "=== Target ==="
+          gcc -dumpmachine
+          echo "=== Windows macro ==="
+          printf '\n' | gcc -dM -E - | grep -E '^#define _WIN32 '
 
-          test -f Makefile
-          echo "Submodule status:"
-          git submodule status
-
-          # Fail early with an actionable message instead of a Make error.
-          if [[ ! -f zlib/adler32.c ]]; then
-            echo "::error::zlib submodule is missing or not initialized (expected zlib/adler32.c)."
-            echo "Checkout must use: submodules: recursive"
-            exit 1
-          fi
-          if [[ ! -f lz4/Makefile || ! -f lz4/lib/Makefile ]]; then
-            echo "::error::lz4 submodule is missing or incomplete."
-            echo "Checkout must use: submodules: recursive"
-            exit 1
-          fi
-
-      - name: Build and verify Android libsparse
+      - name: Adapt project Makefiles for MinGW-w64
         run: |
-          set -euxo pipefail
-          cd "$(cygpath -u "$GITHUB_WORKSPACE")"
-          echo "Rebuilding libsparse from the checked-out sources"
-          make -C sparse clean
-          make -C sparse AR=ar
+          set -euo pipefail
 
-          archive="sparse/.lib/libsparse.a"
-          test -s "$archive"
-          echo "Archive members:"
-          ar t "$archive"
-          echo "Required sparse API symbols:"
-          nm -g --defined-only "$archive" | grep -E 'sparse_file_(new|import|write|add_data|add_fill|len|block_size|foreach_chunk)' || {
-            echo "::error::libsparse.a does not export the expected sparse_file_* API symbols."
-            exit 1
-          }
+          # The root Makefile uses clang by default and only adds .exe on Cygwin.
+          sed -i \
+            -e 's/^CC = clang$/CC = gcc/' \
+            -e 's/^CXX = clang++$/CXX = g++/' \
+            -e 's/^EXT =$/EXT = .exe/' \
+            -e 's/-stdlib=libc++//g' \
+            Makefile
 
-      - name: Build F2FS tools
+          # These sub-Makefiles use "override", which defeats CC/CXX passed to make.
+          for f in \
+            base/Makefile \
+            e2fsprog/Makefile \
+            sparse/Makefile \
+            libselinux/Makefile \
+            libcutils/Makefile \
+            liblog/Makefile
+          do
+            sed -i \
+              -e 's/^override CC = clang$/override CC = gcc/' \
+              -e 's/^override CXX = clang++$/override CXX = g++/' \
+              -e 's/-stdlib=libc++//g' \
+              "$f"
+          done
+
+          echo "=== Compiler settings after patch ==="
+          grep -nE '^(CC|CXX|EXT)\s*=' Makefile
+          grep -nE '^override (CC|CXX)\s*=' \
+            base/Makefile e2fsprog/Makefile sparse/Makefile \
+            libselinux/Makefile libcutils/Makefile liblog/Makefile
+
+      - name: Build Windows executables
         run: |
-          set -euxo pipefail
-          cd "$(cygpath -u "$GITHUB_WORKSPACE")"
-          echo "Repository: $(pwd)"
-          make -j2
+          set -euo pipefail
 
-      - name: Collect and verify binaries
+          # MinGW-w64 defines _WIN32 itself. The Win32 branch in lib/libf2fs.c
+          # therefore remains enabled; the offset aliases provide 64-bit seeks.
+          CFLAGS='-O2 -pipe -Wall -Wextra -D_FILE_OFFSET_BITS=64 -D_WIN32_WINNT=0x0601 -DWINVER=0x0601 -Doff64_t=off_t -Dlseek64=lseek -DHAVE_LSEEK64 -D_GNU_SOURCE -DANDROID_WINDOWS_HOST -DWITH_ANDROID -DF2FS_MAJOR_VERSION=1 -DF2FS_MINOR_VERSION=15 -DF2FS_TOOLS_VERSION=\"1.15.0\" -DF2FS_TOOLS_DATE=\"2022-05-20\" -Wno-missing-field-initializers -Wno-pointer-arith -Wno-sign-compare -Wno-unused-label'
+
+          CXXFLAGS='-O2 -pipe -std=c++17 -D_FILE_OFFSET_BITS=64 -D_WIN32_WINNT=0x0601 -DWINVER=0x0601 -Doff64_t=off_t -Dlseek64=lseek -Dftruncate64=ftruncate -DHAVE_LSEEK64 -D_GNU_SOURCE'
+
+          # Static MinGW runtimes: no Cygwin/MSYS runtime DLL is required.
+          LDFLAGS='-static -static-libgcc -static-libstdc++ -lwinpthread'
+
+          make -j"$(nproc)" \
+            CC=gcc \
+            CXX=g++ \
+            AR=ar \
+            STRIP=strip \
+            EXT=.exe \
+            STRIPFLAGS=-s \
+            "CFLAGS=$CFLAGS" \
+            "CXXFLAGS=$CXXFLAGS" \
+            "LDFLAGS=$LDFLAGS"
+
+      - name: Verify PE executables
         run: |
-          set -euxo pipefail
-          cd "$(cygpath -u "$GITHUB_WORKSPACE")"
+          set -euo pipefail
 
-          required_bins=(
-            "bin/make_f2fs.exe"
-            "bin/fsck.f2fs.exe"
-            "bin/sload_f2fs.exe"
-          )
-          for file in "${required_bins[@]}"; do
-            if [[ ! -f "$file" ]]; then
-              echo "::error::Expected build output was not generated: $file"
-              echo "Files currently present under bin/:"
-              find bin -maxdepth 2 -type f -print 2>/dev/null || true
+          for exe in \
+            bin/make_f2fs.exe \
+            bin/sload_f2fs.exe \
+            bin/fsck.f2fs.exe
+          do
+            test -s "$exe"
+            echo "=== $exe ==="
+            objdump -f "$exe" | grep -q 'pei-x86-64'
+
+            if objdump -p "$exe" | grep -qiE 'cygwin1\.dll|msys-2\.0\.dll'; then
+              echo "Unexpected Cygwin/MSYS runtime dependency: $exe" >&2
               exit 1
             fi
           done
 
-          mkdir -p dist
-          cp -a bin/. dist/
-          if [[ ! -f dist/cygwin1.dll ]]; then
-            cp /usr/bin/cygwin1.dll dist/cygwin1.dll
-          fi
-          {
-            echo "commit=${GITHUB_SHA}"
-            echo "build_date_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-            echo "compiler=$(clang --version | sed -n '1p')"
-          } > dist/build-info.txt
-
-          echo "Packaged files:"
-          find dist -maxdepth 2 -type f -printf '%P (%s bytes)\n' | sort
+          echo "All three x64 PE executables passed verification."
 
       - name: Upload Windows binaries
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v4
         with:
-          name: f2fs-tools-cygwin-${{ github.sha }}
-          path: dist/
+          name: f2fs-tools-mingw64-ucrt-x64
+          path: |
+            bin/make_f2fs.exe
+            bin/sload_f2fs.exe
+            bin/fsck.f2fs.exe
           if-no-files-found: error
           retention-days: 14
-          compression-level: 6
-
-      - name: Print build diagnostics on failure
-        if: failure()
-        run: |
-          cd "$(cygpath -u "$GITHUB_WORKSPACE")"
-          echo "Build failed. Repository: $(pwd)"
-          echo "Submodule status:"
-          git submodule status || true
-          echo "Recent generated files:"
-          find . -maxdepth 4 -type f \( -name '*.log' -o -name '*.exe' -o -name '*.a' \) -print 2>/dev/null | head -n 300 || true
