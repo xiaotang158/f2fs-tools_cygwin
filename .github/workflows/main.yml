@@ -22,8 +22,12 @@ jobs:
         shell: pwsh
         run: git config --global core.autocrlf input
 
-      - name: Checkout source
+      - name: Checkout source and submodules
         uses: actions/checkout@v6
+        with:
+          # This repository keeps zlib and lz4 as Git submodules.
+          # The Makefile compiles zlib/adler32.c and builds lz4/lib/liblz4.a.
+          submodules: recursive
 
       - name: Install Cygwin and build dependencies
         uses: cygwin/cygwin-install-action@v6
@@ -41,7 +45,7 @@ jobs:
 
       # Cygwin's login bash may start in its home directory rather than the
       # checkout directory. Every Cygwin run step must cd to the workspace.
-      - name: Check build environment
+      - name: Check build environment and submodules
         run: |
           set -euxo pipefail
           cd "$(cygpath -u "$GITHUB_WORKSPACE")"
@@ -54,22 +58,28 @@ jobs:
           llvm-ar --version
           llvm-strip --version
           make --version | sed -n '1p'
+
           test -f Makefile
+          echo "Submodule status:"
+          git submodule status
+
+          # Fail early with an actionable message instead of a Make error.
+          if [[ ! -f zlib/adler32.c ]]; then
+            echo "::error::zlib submodule is missing or not initialized (expected zlib/adler32.c)."
+            echo "Checkout must use: submodules: recursive"
+            exit 1
+          fi
+          if [[ ! -f lz4/Makefile || ! -f lz4/lib/Makefile ]]; then
+            echo "::error::lz4 submodule is missing or incomplete."
+            echo "Checkout must use: submodules: recursive"
+            exit 1
+          fi
 
       - name: Build F2FS tools
         run: |
           set -euxo pipefail
           cd "$(cygpath -u "$GITHUB_WORKSPACE")"
-
           echo "Repository: $(pwd)"
-          if [[ ! -f Makefile ]]; then
-            echo "::error::Makefile was not found: $(pwd)/Makefile"
-            echo "Top-level files:"
-            ls -la
-            exit 1
-          fi
-
-          # The project Makefile detects Cygwin and adds Windows flags/.exe suffix.
           make -j2
 
       - name: Collect and verify binaries
@@ -82,44 +92,5 @@ jobs:
             "bin/fsck.f2fs.exe"
             "bin/sload_f2fs.exe"
           )
-
           for file in "${required_bins[@]}"; do
             if [[ ! -f "$file" ]]; then
-              echo "::error::Expected build output was not generated: $file"
-              echo "Files currently present under bin/:"
-              find bin -maxdepth 2 -type f -print 2>/dev/null || true
-              exit 1
-            fi
-          done
-
-          mkdir -p dist
-          cp -a bin/. dist/
-          if [[ ! -f dist/cygwin1.dll ]]; then
-            cp /usr/bin/cygwin1.dll dist/cygwin1.dll
-          fi
-
-          {
-            echo "commit=${GITHUB_SHA}"
-            echo "build_date_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-            echo "compiler=$(clang --version | sed -n '1p')"
-          } > dist/build-info.txt
-
-          echo "Packaged files:"
-          find dist -maxdepth 2 -type f -printf '%P (%s bytes)\n' | sort
-
-      - name: Upload Windows binaries
-        uses: actions/upload-artifact@v7
-        with:
-          name: f2fs-tools-cygwin-${{ github.sha }}
-          path: dist/
-          if-no-files-found: error
-          retention-days: 14
-          compression-level: 6
-
-      - name: Print build diagnostics on failure
-        if: failure()
-        run: |
-          cd "$(cygpath -u "$GITHUB_WORKSPACE")"
-          echo "Build failed. Repository: $(pwd)"
-          echo "Recent generated files:"
-          find . -maxdepth 4 -type f \( -name '*.log' -o -name '*.exe' -o -name '*.a' \) -print 2>/dev/null | head -n 300 || true
