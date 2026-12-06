@@ -72,24 +72,44 @@ jobs:
       # ==========================================
       # 5. 修复 sparse 的 Cygwin 兼容性
       # ==========================================
+      - name: Locate sparse source
+        run: |
+          echo "=== Repository root ==="
+          pwd
+          ls -la
 
+          echo "=== Locate output_file.cpp ==="
+          find . -type f -name "output_file.cpp"
+
+          echo "=== Locate sparse Makefile ==="
+          find . -type f -path "*/sparse/Makefile"
+
+      
       - name: Patch sparse for Cygwin
         run: |
           set -euo pipefail
 
-          FILE="sparse/output_file.cpp"
+          echo "=== Locate sparse source ==="
 
-          if [[ ! -f "$FILE" ]]; then
-            echo "ERROR: $FILE not found"
+          mapfile -t FILES < <(
+            find . -type f -name "output_file.cpp" \
+              -not -path "*/.git/*"
+          )
+
+          if [[ ${#FILES[@]} -eq 0 ]]; then
+            echo "ERROR: output_file.cpp not found"
+            find . -type d -name sparse
             exit 1
           fi
 
-          echo "=== Original source ==="
-          grep -nE 'O_BINARY|off64_t|lseek64|ftruncate64' "$FILE" || true
+          echo "Found:"
+          printf '%s\n' "${FILES[@]}"
 
-          echo "=== Fix O_BINARY ==="
+          for FILE in "${FILES[@]}"; do
 
-          python3 - "$FILE" <<'PY'
+            echo "=== Patching $FILE ==="
+
+            python3 - "$FILE" <<'PY'
           import pathlib
           import re
           import sys
@@ -97,34 +117,32 @@ jobs:
           path = pathlib.Path(sys.argv[1])
           source = path.read_text()
 
-          # 防止 O_BINARY 重定义
           source = re.sub(
               r'(?m)^#define\s+O_BINARY\s+0\s*$',
               '#ifndef O_BINARY\n#define O_BINARY 0\n#endif',
               source
           )
 
-          # Cygwin x86_64 使用 64 位 off_t
           source = re.sub(r'\boff64_t\b', 'off_t', source)
           source = re.sub(r'\blseek64\s*\(', 'lseek(', source)
           source = re.sub(r'\bftruncate64\s*\(', 'ftruncate(', source)
 
           path.write_text(source)
 
-          print("Patch completed.")
+          print("Patch completed:", path)
           PY
 
-          echo "=== Patched source ==="
-          grep -nE 'O_BINARY|off64_t|lseek64|ftruncate64' "$FILE" || true
+            echo "=== Verify ==="
 
-          echo "=== Verify replacement ==="
+            if grep -nE '\boff64_t\b|\blseek64[[:space:]]*\(|\bftruncate64[[:space:]]*\(' "$FILE"; then
+              echo "ERROR: old APIs still exist"
+              exit 1
+            fi
 
-          if grep -nE '\boff64_t\b|\blseek64[[:space:]]*\(|\bftruncate64[[:space:]]*\(' "$FILE"; then
-            echo "ERROR: old APIs still exist"
-            exit 1
-          fi
+          done
 
-          echo "sparse patch verified."
+          echo "=== All sparse patches completed ==="
+
 
 
       # ==========================================
