@@ -94,3 +94,35 @@ jobs:
           )
           for file in "${required_bins[@]}"; do
             if [[ ! -f "$file" ]]; then
+              echo "::error::Expected build output was not generated: $file"
+              echo "Files currently present under bin/:"
+              find bin -maxdepth 2 -type f -print 2>/dev/null || true
+              exit 1
+            fi
+          done
+
+          mkdir -p dist
+          cp -a bin/. dist/
+          if [[ ! -f dist/cygwin1.dll ]]; then
+            cp /usr/bin/cygwin1.dll dist/cygwin1.dll
+          fi
+          {
+            echo "commit=${GITHUB_SHA}"
+            echo "build_date_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo "compiler=$(clang --version | sed -n '1p')"
+          } > dist/build-info.txt
+
+          echo "Packaged files:"
+          find dist -maxdepth 2 -type f -printf '%P (%s bytes)\n' | sort
+
+      - name: Upload Windows binaries
+        uses: actions/upload-artifact@v7
+        with:
+          name: f2fs-tools-cygwin-${{ github.sha }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 6
+
+      - name: Print build diagnostics on failure
+        if: failure()
