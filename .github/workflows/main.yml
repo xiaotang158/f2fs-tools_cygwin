@@ -52,7 +52,7 @@ jobs:
           make -C lz4
           
           echo "=== 编译主程序 ==="
-          make -j"$(nproc)" CC=gcc CXX=g++ CXXFLAGS="$CXXFLAGS"
+          make -j"$(nproc)" CC=gcc CXX=g++ CXXFLAGS="-std=c++17"
           
           echo "=== 产物 ==="
           ls -lh bin/
