@@ -40,8 +40,13 @@ jobs:
           echo "=== Compiler ==="
           gcc --version
           g++ --version
-          echo "=== Target ==="
-          gcc -dumpmachine
+          echo "=== Target (x86_64 only) ==="
+          TARGET="$(gcc -dumpmachine)"
+          echo "$TARGET"
+          case "$TARGET" in
+            x86_64-w64-mingw32*) ;;
+            *) echo "Unsupported target: $TARGET (expected x86_64-w64-mingw32)" >&2; exit 1 ;;
+          esac
           echo "=== Windows macro ==="
           printf '\n' | gcc -dM -E - | grep -E '^#define _WIN32 '
 
@@ -96,48 +101,27 @@ jobs:
         run: |
           set -euo pipefail
 
-          # This source has its own 32-bit Unicode code-point variable.
-          # Do not redefine the Windows wchar_t token before including windows.h:
-          # MinGW's WCHAR must remain the native 16-bit UTF-16 type.
-          python - <<'PYCODE'
-          from pathlib import Path
-          import re
+          # F2FS uses wchar_t internally as a 32-bit Unicode code point.
+          # The original _WIN32 macro changes wchar_t globally and corrupts
+          # MinGW's native 16-bit Win32 WCHAR declarations.
+          # Apply the source fix with MSYS2 sed; no extra interpreter is needed.
+          cat > /tmp/f2fs-wchar.sed <<'SED'
+          s/wchar_t/f2fs_wchar_t/g
+          /^#ifndef _WIN32 \/\* O_BINARY is windows-specific flag \*\//,/^#endif$/c\
+          #ifndef O_BINARY\
+          #define O_BINARY 0\
+          #endif\
+          typedef uint32_t f2fs_wchar_t;
+          SED
+          sed -i -f /tmp/f2fs-wchar.sed lib/libf2fs.c
 
-          path = Path("lib/libf2fs.c")
-          source = path.read_text(encoding="utf-8")
-
-          old_block = re.compile(
-              r'#ifndef _WIN32\s*/\*\s*O_BINARY is windows-specific flag\s*\*/\s*'
-              r'#define O_BINARY 0\s*#else\s*/\*\s*On Windows,.*?\*/\s*'
-              r'#define wchar_t\s+int\s*#endif',
-              re.DOTALL,
-          )
-          replacement = (
-              "#ifndef _WIN32\n"
-              "#define O_BINARY 0\n"
-              "#endif\n\n"
-              "/* Internal Unicode conversion uses 32-bit code points. */\n"
-              "typedef uint32_t f2fs_wchar_t;"
-          )
-
-          source, count = old_block.subn(replacement, source, count=1)
-          if count != 1:
-              raise SystemExit(
-                  "Could not find the expected wchar_t compatibility block in lib/libf2fs.c"
-              )
-
-          # Rename only the standalone C type token; Win32 WCHAR identifiers
-          # and Windows headers remain untouched.
-          source = re.sub(r"\bwchar_t\b", "f2fs_wchar_t", source)
-          path.write_text(source, encoding="utf-8", newline="\n")
-
-          if "#define wchar_t int" in source:
-              raise SystemExit("The incompatible wchar_t macro was not removed")
-          if "typedef uint32_t f2fs_wchar_t;" not in source:
-              raise SystemExit("The 32-bit F2FS Unicode code-point type was not added")
-
-          print("Patched lib/libf2fs.c: internal 32-bit code points are isolated from Win32 WCHAR")
-          PYCODE
+          # Verify the incompatible global macro is gone and the private
+          # 32-bit code-point type is declared exactly once.
+          if grep -qE '^#define[[:space:]]+f2fs_wchar_t[[:space:]]+int' lib/libf2fs.c; then
+            echo "Unexpected global f2fs_wchar_t macro remains" >&2
+            exit 1
+          fi
+          test "$(grep -c '^typedef uint32_t f2fs_wchar_t;' lib/libf2fs.c)" -eq 1
 
           echo "=== Unicode compatibility patch ==="
           grep -nE 'f2fs_wchar_t|#define wchar_t' lib/libf2fs.c | head -30
