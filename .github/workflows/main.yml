@@ -126,3 +126,10 @@ jobs:
 
       - name: Print build diagnostics on failure
         if: failure()
+        run: |
+          cd "$(cygpath -u "$GITHUB_WORKSPACE")"
+          echo "Build failed. Repository: $(pwd)"
+          echo "Submodule status:"
+          git submodule status || true
+          echo "Recent generated files:"
+          find . -maxdepth 4 -type f \( -name '*.log' -o -name '*.exe' -o -name '*.a' \) -print 2>/dev/null | head -n 300 || true
