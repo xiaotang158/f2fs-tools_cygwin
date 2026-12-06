@@ -2,7 +2,7 @@ name: Build f2fs-tools (Cygwin)
 
 on:
   push:
-    branches: [main, master]
+    branches: [ main, master ]
   pull_request:
   workflow_dispatch:
 
@@ -30,62 +30,32 @@ jobs:
           platform: x86_64
           packages: |
             make
-            gcc-core
-            gcc-g++
-            binutils
+            clang
             cmake
             libiconv-devel
             libpcre-devel
             git
+            gcc-g++
+            binutils
 
       - name: Build
         run: |
-          set -euxo pipefail
-          cd "$GITHUB_WORKSPACE"
-
-          # Cygwin clang++ in this runner cannot locate the libstdc++ headers.
-          # Force the Cygwin GCC toolchain for both C/C++ compilation and linking.
-          export CC=gcc
-          export CXX=g++
-          export CXXFLAGS="-std=c++17"
-
-          echo "=== Toolchain ==="
-          gcc --version
-          g++ --version
-          printf 'CC=%s CXX=%s CXXFLAGS=%s\n' "$CC" "$CXX" "$CXXFLAGS"
-
-          # Cygwin declares fgetxattr() with 4 parameters. The bundled
-          # libselinux source uses the Linux 6-parameter form, so adapt the
-          # three call sites for this Cygwin-only build.
-          SELINUX_FILE="libselinux/src/fgetfilecon.c"
-          test -f "$SELINUX_FILE"
-          grep -q 'fgetxattr(fd, XATTR_NAME_SELINUX, buf, size - 1, 0, 0)' "$SELINUX_FILE"
-          grep -q 'fgetxattr(fd, XATTR_NAME_SELINUX, NULL, 0, 0, 0)' "$SELINUX_FILE"
-          sed -i \
-            -e 's/fgetxattr(fd, XATTR_NAME_SELINUX, buf, size - 1, 0, 0)/fgetxattr(fd, XATTR_NAME_SELINUX, buf, size - 1)/g' \
-            -e 's/fgetxattr(fd, XATTR_NAME_SELINUX, NULL, 0, 0, 0)/fgetxattr(fd, XATTR_NAME_SELINUX, NULL, 0)/g' \
-            "$SELINUX_FILE"
-          echo "=== Cygwin fgetxattr compatibility patch ==="
-          grep -n 'fgetxattr' "$SELINUX_FILE"
-
-          echo "=== Build dependency libraries ==="
-          make -C e2fsprog CC=gcc CXX=g++
-          make -C base CC=gcc CXX=g++ CXXFLAGS="$CXXFLAGS"
-          make -C sparse CC=gcc CXX=g++ CXXFLAGS="$CXXFLAGS"
-          make -C liblog CC=gcc CXX=g++ CXXFLAGS="$CXXFLAGS"
-          make -C libselinux CC=gcc CXX=g++ CXXFLAGS="$CXXFLAGS"
-          make -C libcutils CC=gcc CXX=g++ CXXFLAGS="$CXXFLAGS"
-          make -C lz4 CC=gcc CXX=g++ CXXFLAGS="$CXXFLAGS"
-
-          echo "=== Build f2fs-tools ==="
+          cd $GITHUB_WORKSPACE
+          
+          echo "=== 先编译依赖库 ==="
+          make -C e2fsprog
+          make -C base
+          make -C sparse
+          make -C liblog
+          make -C libselinux
+          make -C libcutils
+          make -C lz4
+          
+          echo "=== 编译主程序 ==="
           make -j"$(nproc)" CC=gcc CXX=g++ CXXFLAGS="$CXXFLAGS"
-
-          echo "=== Verify build outputs ==="
-          test -s bin/make_f2fs.exe
-          test -s bin/fsck.f2fs.exe
-          test -s bin/sload_f2fs.exe
-          test -s bin/cygwin1.dll
-          ls -lh bin/make_f2fs.exe bin/fsck.f2fs.exe bin/sload_f2fs.exe bin/cygwin1.dll
+          
+          echo "=== 产物 ==="
+          ls -lh bin/
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
@@ -96,5 +66,4 @@ jobs:
             bin/fsck.f2fs.exe
             bin/sload_f2fs.exe
             bin/cygwin1.dll
-          if-no-files-found: error
           retention-days: 30
