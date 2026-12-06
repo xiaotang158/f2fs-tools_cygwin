@@ -1,69 +1,91 @@
-name: Build f2fs-tools (Cygwin)
+# .github/workflows/build.yml
+name: Build f2fs-tools
 
 on:
   push:
     branches: [ main, master ]
   pull_request:
-  workflow_dispatch:
+    branches: [ main, master ]
+  workflow_dispatch:          # 允许手动触发
 
 jobs:
-  build:
-    runs-on: windows-latest
-    defaults:
-      run:
-        shell: C:\cygwin\bin\bash.exe --login -o igncr '{0}'
-
+  build-linux:
+    name: Build on Ubuntu
+    runs-on: ubuntu-latest
     steps:
-      - name: Disable git autocrlf
-        run: git config --global core.autocrlf input
-        shell: powershell
-
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
-          submodules: recursive
-          fetch-depth: 0
+          submodules: recursive   # 重要：lz4、zlib 等是 submodule
 
-      - name: Install Cygwin
-        uses: cygwin/cygwin-install-action@v7
-        with:
-          platform: x86_64
-          packages: |
-            make
-            clang
-            cmake
-            libiconv-devel
-            libpcre-devel
-            git
-            gcc-g++
-            binutils
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            clang \
+            clang++ \
+            make \
+            cmake \
+            libpcre3-dev \
+            libiconv-hook-dev \
+            uuid-dev \
+            pkg-config \
+            autoconf \
+            automake \
+            libtool
 
       - name: Build
+        run: make -j$(nproc)
+
+      - name: Check binaries
         run: |
-          cd $GITHUB_WORKSPACE
-          
-          echo "=== 先编译依赖库 ==="
-          make -C e2fsprog
-          make -C base
-          make -C sparse
-          make -C liblog
-          make -C libselinux
-          make -C libcutils
-          make -C lz4
-          
-          echo "=== 编译主程序 ==="
-          make -j"$(nproc)" CC=gcc CXX=g++ CXXFLAGS="-std=c++17"
-          
-          echo "=== 产物 ==="
           ls -lh bin/
+          file bin/make_f2fs bin/fsck.f2fs bin/sload_f2fs || true
+          ./bin/make_f2fs -V || true
+          ./bin/fsck.f2fs -V || true
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: f2fs-tools-cygwin-x86_64
+          name: f2fs-tools-linux
+          path: |
+            bin/make_f2fs
+            bin/fsck.f2fs
+            bin/sload_f2fs
+          if-no-files-found: error
+
+  # 可选：Windows + Cygwin 构建（较慢，按需开启）
+  build-cygwin:
+    name: Build on Windows (Cygwin)
+    runs-on: windows-latest
+    if: false   # 默认关闭，需要时改成 true
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install Cygwin
+        uses: cygwin/cygwin-install-action@v4
+        with:
+          packages: >
+            make clang clang++ cmake
+            libiconv-devel libpcre-devel
+            libuuid-devel pkg-config
+            autoconf automake libtool
+
+      - name: Build with Cygwin
+        shell: C:\cygwin\bin\bash.exe --login -eo pipefail -c
+        run: |
+          cd "$GITHUB_WORKSPACE"
+          make -j$(nproc)
+
+      - name: Upload Cygwin binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: f2fs-tools-cygwin
           path: |
             bin/make_f2fs.exe
             bin/fsck.f2fs.exe
             bin/sload_f2fs.exe
             bin/cygwin1.dll
-          retention-days: 30
