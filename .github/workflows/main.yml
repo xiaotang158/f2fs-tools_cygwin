@@ -1,309 +1,92 @@
-
 name: Build f2fs-tools (Cygwin)
 
 on:
   push:
-    branches: [ main, master ]
+    branches: [main, master]
   pull_request:
   workflow_dispatch:
 
 jobs:
   build:
     runs-on: windows-latest
-
     defaults:
       run:
         shell: C:\cygwin\bin\bash.exe --login -o igncr '{0}'
 
     steps:
-      # ==========================================
-      # 1. Git 配置
-      # ==========================================
       - name: Disable git autocrlf
         run: git config --global core.autocrlf input
         shell: powershell
 
-      # ==========================================
-      # 2. 获取源码
-      # ==========================================
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
           submodules: recursive
           fetch-depth: 0
 
-      # ==========================================
-      # 3. 安装 Cygwin 编译环境
-      # ==========================================
       - name: Install Cygwin
         uses: cygwin/cygwin-install-action@v7
         with:
           platform: x86_64
           packages: |
             make
-            clang
-            libc++-devel
-            python3
+            gcc-core
+            gcc-g++
+            binutils
             cmake
             libiconv-devel
             libpcre-devel
             git
-            gcc-g++
-            binutils
 
-      # ==========================================
-      # 4. 检查 Clang 和 libc++
-      # ==========================================
-      - name: Verify C++ environment
-        run: |
-          set -euo pipefail
-
-          echo "=== Clang version ==="
-          clang --version
-          clang++ --version
-
-          echo "=== Test libc++ headers ==="
-
-          printf '#include <string>\nint main() { std::string s; return 0; }\n' |
-            clang++ -std=c++17 -stdlib=libc++ -x c++ -fsyntax-only -
-
-          echo "C++ standard library is ready."
-
-      # ==========================================
-      # 5. 修复 sparse 的 Cygwin 兼容性
-      # ==========================================
-      - name: Locate sparse source
-        run: |
-          echo "=== Repository root ==="
-          pwd
-          ls -la
-
-          echo "=== Locate output_file.cpp ==="
-          find . -type f -name "output_file.cpp"
-
-          echo "=== Locate sparse Makefile ==="
-          find . -type f -path "*/sparse/Makefile"
-
-      
-      - name: Patch sparse for Cygwin
-        run: |
-          set -euo pipefail
-
-          echo "=== Locate sparse source ==="
-
-          mapfile -t FILES < <(
-            find . -type f -name "output_file.cpp" \
-              -not -path "*/.git/*"
-          )
-
-          if [[ ${#FILES[@]} -eq 0 ]]; then
-            echo "ERROR: output_file.cpp not found"
-            find . -type d -name sparse
-            exit 1
-          fi
-
-          echo "Found:"
-          printf '%s\n' "${FILES[@]}"
-
-          for FILE in "${FILES[@]}"; do
-
-            echo "=== Patching $FILE ==="
-
-            python3 - "$FILE" <<'PY'
-          import pathlib
-          import re
-          import sys
-
-          path = pathlib.Path(sys.argv[1])
-          source = path.read_text()
-
-          source = re.sub(
-              r'(?m)^#define\s+O_BINARY\s+0\s*$',
-              '#ifndef O_BINARY\n#define O_BINARY 0\n#endif',
-              source
-          )
-
-          source = re.sub(r'\boff64_t\b', 'off_t', source)
-          source = re.sub(r'\blseek64\s*\(', 'lseek(', source)
-          source = re.sub(r'\bftruncate64\s*\(', 'ftruncate(', source)
-
-          path.write_text(source)
-
-          print("Patch completed:", path)
-          PY
-
-            echo "=== Verify ==="
-
-            if grep -nE '\boff64_t\b|\blseek64[[:space:]]*\(|\bftruncate64[[:space:]]*\(' "$FILE"; then
-              echo "ERROR: old APIs still exist"
-              exit 1
-            fi
-
-          done
-
-          echo "=== All sparse patches completed ==="
-
-
-
-      # ==========================================
-      # 6. 缓存预编译依赖库
-      # ==========================================
-      - name: Cache prebuilt dependencies
-        uses: actions/cache@v4
-        with:
-          path: |
-            e2fsprog/obj/
-            e2fsprog/.lib/
-
-            base/obj/
-            base/.lib/
-
-            sparse/obj/
-            sparse/.lib/
-
-            liblog/obj/
-            liblog/.lib/
-
-            libselinux/obj/
-            libselinux/.lib/
-
-            libcutils/obj/
-            libcutils/.lib/
-
-            lz4/lib/
-
-            obj/zlib/
-            obj/.lib/libz.a
-
-          key: cygwin-x86_64-clang-libcxx-v1-sparse-patch-v1-${{ hashFiles('.gitmodules', 'Makefile', 'e2fsprog/**', 'base/**', 'sparse/**', 'liblog/**', 'libselinux/**', 'libcutils/**', 'lz4/**', 'zlib/**') }}
-
-      # ==========================================
-      # 7. 编译
-      # ==========================================
       - name: Build
         run: |
-          set -euo pipefail
-
+          set -euxo pipefail
           cd "$GITHUB_WORKSPACE"
 
-          echo "======================================"
-          echo "       F2FS Tools Cygwin Build"
-          echo "======================================"
+          # Cygwin clang++ in this runner cannot locate the libstdc++ headers.
+          # Force the Cygwin GCC toolchain for both C/C++ compilation and linking.
+          export CC=gcc
+          export CXX=g++
+          export CXXFLAGS="-std=c++17"
 
-          # --------------------------------------
-          # 恢复缓存时间戳
-          # --------------------------------------
-          # Git checkout 的源码时间戳通常晚于缓存文件。
-          # 依赖源码哈希完全匹配后，刷新缓存产物时间戳，
-          # 避免 Make 将有效缓存全部重新编译。
+          echo "=== Toolchain ==="
+          gcc --version
+          g++ --version
+          printf 'CC=%s CXX=%s CXXFLAGS=%s\n' "$CC" "$CXX" "$CXXFLAGS"
 
-          echo "=== Restore cache timestamps ==="
+          # Cygwin declares fgetxattr() with 4 parameters. The bundled
+          # libselinux source uses the Linux 6-parameter form, so adapt the
+          # three call sites for this Cygwin-only build.
+          SELINUX_FILE="libselinux/src/fgetfilecon.c"
+          test -f "$SELINUX_FILE"
+          grep -q 'fgetxattr(fd, XATTR_NAME_SELINUX, buf, size - 1, 0, 0)' "$SELINUX_FILE"
+          grep -q 'fgetxattr(fd, XATTR_NAME_SELINUX, NULL, 0, 0, 0)' "$SELINUX_FILE"
+          sed -i \
+            -e 's/fgetxattr(fd, XATTR_NAME_SELINUX, buf, size - 1, 0, 0)/fgetxattr(fd, XATTR_NAME_SELINUX, buf, size - 1)/g' \
+            -e 's/fgetxattr(fd, XATTR_NAME_SELINUX, NULL, 0, 0, 0)/fgetxattr(fd, XATTR_NAME_SELINUX, NULL, 0)/g' \
+            "$SELINUX_FILE"
+          echo "=== Cygwin fgetxattr compatibility patch ==="
+          grep -n 'fgetxattr' "$SELINUX_FILE"
 
-          CACHE_DIRS=(
-            e2fsprog/obj
-            e2fsprog/.lib
-            base/obj
-            base/.lib
-            sparse/obj
-            sparse/.lib
-            liblog/obj
-            liblog/.lib
-            libselinux/obj
-            libselinux/.lib
-            libcutils/obj
-            libcutils/.lib
-            lz4/lib
-            obj/zlib
-          )
+          echo "=== Build dependency libraries ==="
+          make -C e2fsprog CC=gcc CXX=g++
+          make -C base CC=gcc CXX=g++ CXXFLAGS="$CXXFLAGS"
+          make -C sparse CC=gcc CXX=g++ CXXFLAGS="$CXXFLAGS"
+          make -C liblog CC=gcc CXX=g++ CXXFLAGS="$CXXFLAGS"
+          make -C libselinux CC=gcc CXX=g++ CXXFLAGS="$CXXFLAGS"
+          make -C libcutils CC=gcc CXX=g++ CXXFLAGS="$CXXFLAGS"
+          make -C lz4 CC=gcc CXX=g++ CXXFLAGS="$CXXFLAGS"
 
-          for dir in "${CACHE_DIRS[@]}"; do
-            if [[ -d "$dir" ]]; then
-              find "$dir" -type f -name '*.o' -exec touch {} +
-              find "$dir" -type f -name '*.a' -exec touch {} +
-            fi
-          done
-
-          if [[ -f obj/.lib/libz.a ]]; then
-            touch obj/.lib/libz.a
-          fi
-
-          # --------------------------------------
-          # 清理主程序旧产物
-          # --------------------------------------
-
-          echo "=== Clean stale main outputs ==="
-
-          rm -rf bin
-
-          rm -rf \
-            obj/libf2fs \
-            obj/makef2fs \
-            obj/fsckf2fs \
-            obj/sloadf2fs
-
-          rm -f obj/.lib/libf2fs_fmt.a
-
-          # 注意：
-          # 不执行 make clean
-          # 不删除依赖库缓存
-          # 保留 obj/zlib 和 obj/.lib/libz.a
-
-          # --------------------------------------
-          # 检查缓存
-          # --------------------------------------
-
-          echo "=== Check dependency libraries ==="
-
-          for lib in \
-            e2fsprog/.lib/libext2_uuid.a \
-            base/.lib/libbase.a \
-            sparse/.lib/libsparse.a \
-            liblog/.lib/liblog.a \
-            libselinux/.lib/libselinux.a \
-            libcutils/.lib/libcutils.a \
-            lz4/lib/liblz4.a \
-            obj/.lib/libz.a
-          do
-            if [[ -f "$lib" ]]; then
-              echo "[CACHE] $lib"
-            else
-              echo "[BUILD] $lib"
-            fi
-          done
-
-          # --------------------------------------
-          # 编译所有目标
-          # --------------------------------------
-
-          echo "=== Building F2FS tools ==="
-
-          # 不要覆盖 CFLAGS 和 CXXFLAGS。
-          # 保留主 Makefile 的版本定义及各子项目参数。
-
-          make -j1
-
-          # --------------------------------------
-          # 检查编译结果
-          # --------------------------------------
+          echo "=== Build f2fs-tools ==="
+          make -j"$(nproc)" CC=gcc CXX=g++ CXXFLAGS="$CXXFLAGS"
 
           echo "=== Verify build outputs ==="
-
           test -s bin/make_f2fs.exe
           test -s bin/fsck.f2fs.exe
           test -s bin/sload_f2fs.exe
           test -s bin/cygwin1.dll
+          ls -lh bin/make_f2fs.exe bin/fsck.f2fs.exe bin/sload_f2fs.exe bin/cygwin1.dll
 
-          echo "=== Final artifacts ==="
-
-          ls -lh bin/
-
-          echo "======================================"
-          echo "          BUILD SUCCESS"
-          echo "======================================"
-
-      # ==========================================
-      # 8. 上传编译产物
-      # ==========================================
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
