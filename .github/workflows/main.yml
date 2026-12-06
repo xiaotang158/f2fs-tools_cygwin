@@ -45,6 +45,19 @@ jobs:
           echo "=== Windows macro ==="
           printf '\n' | gcc -dM -E - | grep -E '^#define _WIN32 '
 
+          echo "=== Win32 WCHAR width ==="
+          printf '%s\n' \
+            '#include <windows.h>' \
+            '_Static_assert(sizeof(WCHAR) == 2, "Win32 WCHAR must be UTF-16");' \
+            | gcc -std=gnu11 -x c -fsyntax-only -
+
+          echo "=== Legacy F2FS bool typedef compatibility ==="
+          printf '%s\n' \
+            '#include <stdint.h>' \
+            'typedef uint8_t u8;' \
+            'typedef u8 bool;' \
+            | gcc -std=gnu11 -Werror -x c -fsyntax-only -
+
       - name: Adapt project Makefiles for MinGW-w64
         run: |
           set -euo pipefail
@@ -79,13 +92,63 @@ jobs:
             base/Makefile e2fsprog/Makefile sparse/Makefile \
             libselinux/Makefile libcutils/Makefile liblog/Makefile
 
+      - name: Fix MinGW C23 and Win32 WCHAR compatibility
+        run: |
+          set -euo pipefail
+
+          # This source has its own 32-bit Unicode code-point variable.
+          # Do not redefine the Windows wchar_t token before including windows.h:
+          # MinGW's WCHAR must remain the native 16-bit UTF-16 type.
+          python - <<'PYCODE'
+          from pathlib import Path
+          import re
+
+          path = Path("lib/libf2fs.c")
+          source = path.read_text(encoding="utf-8")
+
+          old_block = re.compile(
+              r'#ifndef _WIN32\s*/\*\s*O_BINARY is windows-specific flag\s*\*/\s*'
+              r'#define O_BINARY 0\s*#else\s*/\*\s*On Windows,.*?\*/\s*'
+              r'#define wchar_t\s+int\s*#endif',
+              re.DOTALL,
+          )
+          replacement = (
+              "#ifndef _WIN32\n"
+              "#define O_BINARY 0\n"
+              "#endif\n\n"
+              "/* Internal Unicode conversion uses 32-bit code points. */\n"
+              "typedef uint32_t f2fs_wchar_t;"
+          )
+
+          source, count = old_block.subn(replacement, source, count=1)
+          if count != 1:
+              raise SystemExit(
+                  "Could not find the expected wchar_t compatibility block in lib/libf2fs.c"
+              )
+
+          # Rename only the standalone C type token; Win32 WCHAR identifiers
+          # and Windows headers remain untouched.
+          source = re.sub(r"\bwchar_t\b", "f2fs_wchar_t", source)
+          path.write_text(source, encoding="utf-8", newline="\n")
+
+          if "#define wchar_t int" in source:
+              raise SystemExit("The incompatible wchar_t macro was not removed")
+          if "typedef uint32_t f2fs_wchar_t;" not in source:
+              raise SystemExit("The 32-bit F2FS Unicode code-point type was not added")
+
+          print("Patched lib/libf2fs.c: internal 32-bit code points are isolated from Win32 WCHAR")
+          PYCODE
+
+          echo "=== Unicode compatibility patch ==="
+          grep -nE 'f2fs_wchar_t|#define wchar_t' lib/libf2fs.c | head -30
+
       - name: Build Windows executables
         run: |
           set -euo pipefail
 
           # MinGW-w64 defines _WIN32 itself. The Win32 branch in lib/libf2fs.c
           # therefore remains enabled; the offset aliases provide 64-bit seeks.
-          CFLAGS='-O2 -pipe -Wall -Wextra -D_FILE_OFFSET_BITS=64 -D_WIN32_WINNT=0x0601 -DWINVER=0x0601 -Doff64_t=off_t -Dlseek64=lseek -DHAVE_LSEEK64 -D_GNU_SOURCE -DANDROID_WINDOWS_HOST -DWITH_ANDROID -DF2FS_MAJOR_VERSION=1 -DF2FS_MINOR_VERSION=15 -DF2FS_TOOLS_VERSION=\"1.15.0\" -DF2FS_TOOLS_DATE=\"2022-05-20\" -Wno-missing-field-initializers -Wno-pointer-arith -Wno-sign-compare -Wno-unused-label'
+          CFLAGS='-std=gnu11 -O2 -pipe -Wall -Wextra -D_FILE_OFFSET_BITS=64 -D_WIN32_WINNT=0x0601 -DWINVER=0x0601 -Doff64_t=off_t -Dlseek64=lseek -DHAVE_LSEEK64 -D_GNU_SOURCE -DANDROID_WINDOWS_HOST -DWITH_ANDROID -DF2FS_MAJOR_VERSION=1 -DF2FS_MINOR_VERSION=15 -DF2FS_TOOLS_VERSION=\"1.15.0\" -DF2FS_TOOLS_DATE=\"2022-05-20\" -Wno-missing-field-initializers -Wno-pointer-arith -Wno-sign-compare -Wno-unused-label'
 
           CXXFLAGS='-O2 -pipe -std=c++17 -D_FILE_OFFSET_BITS=64 -D_WIN32_WINNT=0x0601 -DWINVER=0x0601 -Doff64_t=off_t -Dlseek64=lseek -Dftruncate64=ftruncate -DHAVE_LSEEK64 -D_GNU_SOURCE'
 
