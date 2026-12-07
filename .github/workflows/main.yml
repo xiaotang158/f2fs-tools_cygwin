@@ -77,6 +77,34 @@ jobs:
           make --version
           ar --version
 
+
+      # 修复 Cygwin xattr API 参数兼容性
+      - name: Patch libselinux xattr
+        shell: D:\cygwin\bin\bash.exe --login -o igncr -eo pipefail '{0}'
+        run: |
+          cd "$(cygpath -u "$GITHUB_WORKSPACE")"
+
+          cd libselinux/src
+
+          # getxattr / fgetxattr：6 参数改为 4 参数
+          for file in fgetfilecon.c getfilecon.c lgetfilecon.c
+          do
+            sed -i 's/, 0, 0);/);/g' "$file"
+          done
+
+          # setxattr / fsetxattr：6 参数改为 5 参数
+          for file in fsetfilecon.c setfilecon.c lsetfilecon.c
+          do
+            sed -i 's/, 0, 0);/, 0);/g' "$file"
+          done
+
+          echo "========== Verify xattr patch =========="
+
+          grep -nE 'getxattr|setxattr' \
+            fgetfilecon.c getfilecon.c lgetfilecon.c \
+            fsetfilecon.c setfilecon.c lsetfilecon.c
+
+
       # 5. 编译
       - name: Build F2FS Tools
         shell: D:\cygwin\bin\bash.exe --login -o igncr -eo pipefail '{0}'
