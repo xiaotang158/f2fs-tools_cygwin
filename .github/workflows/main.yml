@@ -1,183 +1,113 @@
-name: Build f2fs-tools (MinGW-w64)
+
+name: Build F2FS Tools (Cygwin)
 
 on:
-  push:
-  pull_request:
   workflow_dispatch:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
 
 permissions:
   contents: read
 
 jobs:
-  build-windows-x64:
-    name: Windows x64 / UCRT64
+  build:
+    name: Build Windows x64
     runs-on: windows-latest
-    defaults:
-      run:
-        shell: msys2 {0}
 
     steps:
-      - name: Checkout source and submodules
-        uses: actions/checkout@v5
+      # 1. 获取源码
+      - name: Checkout source
+        uses: actions/checkout@v4
         with:
-          submodules: recursive
-          fetch-depth: 1
+          submodules: false
+          fetch-depth: 0
 
-      - name: Install MinGW-w64 toolchain
-        uses: msys2/setup-msys2@v2
+      # 2. 安装 Cygwin 编译环境
+      - name: Setup Cygwin
+        uses: cygwin/cygwin-install-action@v5
         with:
-          msystem: UCRT64
-          update: true
-          install: >-
-            base-devel
+          packages: |
             git
-            mingw-w64-ucrt-x86_64-gcc
-            mingw-w64-ucrt-x86_64-binutils
+            make
+            clang
+            libc++-devel
 
-      - name: Verify native toolchain
+      # 3. 初始化依赖
+      - name: Initialize dependencies
+        shell: C:\cygwin\bin\bash.exe --login -eo pipefail '{0}'
         run: |
-          set -euo pipefail
-          echo "=== Compiler ==="
-          gcc --version
-          g++ --version
-          echo "=== Target (x86_64 only) ==="
-          TARGET="$(gcc -dumpmachine)"
-          echo "$TARGET"
-          case "$TARGET" in
-            x86_64-w64-mingw32*) ;;
-            *) echo "Unsupported target: $TARGET (expected x86_64-w64-mingw32)" >&2; exit 1 ;;
-          esac
-          echo "=== Windows macro ==="
-          printf '\n' | gcc -dM -E - | grep -E '^#define _WIN32 '
+          cd "$(cygpath -u "$GITHUB_WORKSPACE")"
 
-          echo "=== Win32 WCHAR width ==="
-          printf '%s\n' \
-            '#include <windows.h>' \
-            '_Static_assert(sizeof(WCHAR) == 2, "Win32 WCHAR must be UTF-16");' \
-            | gcc -std=gnu11 -x c -fsyntax-only -
+          git submodule update --init --recursive
 
-          echo "=== Legacy F2FS bool typedef compatibility ==="
-          printf '%s\n' \
-            '#include <stdint.h>' \
-            'typedef uint8_t u8;' \
-            'typedef u8 bool;' \
-            | gcc -std=gnu11 -Werror -x c -fsyntax-only -
+          # 固定 LZ4 版本
+          cd lz4
+          git fetch origin 214bfb325bd4db112b73859912b919aa35e12d61
+          git checkout --detach 214bfb325bd4db112b73859912b919aa35e12d61
 
-      - name: Adapt project Makefiles for MinGW-w64
+          cd ..
+
+          echo "========== Dependency Versions =========="
+          git -C lz4 rev-parse HEAD
+          git -C zlib rev-parse HEAD
+
+      # 4. 检查编译环境
+      - name: Check toolchain
+        shell: C:\cygwin\bin\bash.exe --login -eo pipefail '{0}'
         run: |
-          set -euo pipefail
+          cd "$(cygpath -u "$GITHUB_WORKSPACE")"
 
-          # The root Makefile uses clang by default and only adds .exe on Cygwin.
-          sed -i \
-            -e 's/^CC = clang$/CC = gcc/' \
-            -e 's/^CXX = clang++$/CXX = g++/' \
-            -e 's/^EXT =$/EXT = .exe/' \
-            -e 's/-stdlib=libc++//g' \
-            Makefile
+          uname -a
+          clang --version
+          clang++ --version
+          make --version
+          ar --version
 
-          # These sub-Makefiles use "override", which defeats CC/CXX passed to make.
-          for f in \
-            base/Makefile \
-            e2fsprog/Makefile \
-            sparse/Makefile \
-            libselinux/Makefile \
-            libcutils/Makefile \
-            liblog/Makefile
-          do
-            sed -i \
-              -e 's/^override CC = clang$/override CC = gcc/' \
-              -e 's/^override CXX = clang++$/override CXX = g++/' \
-              -e 's/-stdlib=libc++//g' \
-              "$f"
-          done
-
-          echo "=== Compiler settings after patch ==="
-          grep -nE '^(CC|CXX|EXT)\s*=' Makefile
-          grep -nE '^override (CC|CXX)\s*=' \
-            base/Makefile e2fsprog/Makefile sparse/Makefile \
-            libselinux/Makefile libcutils/Makefile liblog/Makefile
-
-      - name: Fix MinGW C23 and Win32 WCHAR compatibility
+      # 5. 编译
+      - name: Build F2FS Tools
+        shell: C:\cygwin\bin\bash.exe --login -eo pipefail '{0}'
         run: |
-          set -euo pipefail
+          cd "$(cygpath -u "$GITHUB_WORKSPACE")"
 
-          # F2FS uses wchar_t internally as a 32-bit Unicode code point.
-          # The original _WIN32 macro changes wchar_t globally and corrupts
-          # MinGW's native 16-bit Win32 WCHAR declarations.
-          # Apply the source fix with MSYS2 sed; no extra interpreter is needed.
-          cat > /tmp/f2fs-wchar.sed <<'SED'
-          s/wchar_t/f2fs_wchar_t/g
-          /^#ifndef _WIN32 \/\* O_BINARY is windows-specific flag \*\//,/^#endif$/c\
-          #ifndef O_BINARY\
-          #define O_BINARY 0\
-          #endif\
-          typedef uint32_t f2fs_wchar_t;
-          SED
-          sed -i -f /tmp/f2fs-wchar.sed lib/libf2fs.c
+          make clean
+          make -j2
 
-          # Verify the incompatible global macro is gone and the private
-          # 32-bit code-point type is declared exactly once.
-          if grep -qE '^#define[[:space:]]+f2fs_wchar_t[[:space:]]+int' lib/libf2fs.c; then
-            echo "Unexpected global f2fs_wchar_t macro remains" >&2
-            exit 1
-          fi
-          test "$(grep -c '^typedef uint32_t f2fs_wchar_t;' lib/libf2fs.c)" -eq 1
-
-          echo "=== Unicode compatibility patch ==="
-          grep -nE 'f2fs_wchar_t|#define wchar_t' lib/libf2fs.c | head -30
-
-      - name: Build Windows executables
+      # 6. 检查输出
+      - name: Verify binaries
+        shell: C:\cygwin\bin\bash.exe --login -eo pipefail '{0}'
         run: |
-          set -euo pipefail
+          cd "$(cygpath -u "$GITHUB_WORKSPACE")"
 
-          # MinGW-w64 defines _WIN32 itself. The Win32 branch in lib/libf2fs.c
-          # therefore remains enabled; the offset aliases provide 64-bit seeks.
-          CFLAGS='-std=gnu11 -O2 -pipe -Wall -Wextra -D_FILE_OFFSET_BITS=64 -D_WIN32_WINNT=0x0601 -DWINVER=0x0601 -Doff64_t=off_t -Dlseek64=lseek -DHAVE_LSEEK64 -D_GNU_SOURCE -DANDROID_WINDOWS_HOST -DWITH_ANDROID -DF2FS_MAJOR_VERSION=1 -DF2FS_MINOR_VERSION=15 -DF2FS_TOOLS_VERSION=\"1.15.0\" -DF2FS_TOOLS_DATE=\"2022-05-20\" -Wno-missing-field-initializers -Wno-pointer-arith -Wno-sign-compare -Wno-unused-label'
+          echo "========== Build Results =========="
 
-          CXXFLAGS='-O2 -pipe -std=c++17 -D_FILE_OFFSET_BITS=64 -D_WIN32_WINNT=0x0601 -DWINVER=0x0601 -Doff64_t=off_t -Dlseek64=lseek -Dftruncate64=ftruncate -DHAVE_LSEEK64 -D_GNU_SOURCE'
+          ls -lh bin/
 
-          # Static MinGW runtimes: no Cygwin/MSYS runtime DLL is required.
-          LDFLAGS='-static -static-libgcc -static-libstdc++ -lwinpthread'
+          test -f bin/make_f2fs.exe
+          test -f bin/fsck.f2fs.exe
+          test -f bin/sload_f2fs.exe
+          test -f bin/cygwin1.dll
 
-          make -j"$(nproc)" \
-            CC=gcc \
-            CXX=g++ \
-            AR=ar \
-            STRIP=strip \
-            EXT=.exe \
-            STRIPFLAGS=-s \
-            "CFLAGS=$CFLAGS" \
-            "CXXFLAGS=$CXXFLAGS" \
-            "LDFLAGS=$LDFLAGS"
+          file bin/*.exe
 
-      - name: Verify PE executables
+      # 7. 打包
+      - name: Package binaries
+        shell: pwsh
         run: |
-          set -euo pipefail
+          Compress-Archive `
+            -Path bin\* `
+            -DestinationPath f2fs-tools-cygwin-x64.zip `
+            -Force
 
-          for exe in \
-            bin/make_f2fs.exe \
-            bin/sload_f2fs.exe \
-            bin/fsck.f2fs.exe
-          do
-            test -s "$exe"
-            echo "=== $exe ==="
-            objdump -f "$exe" | grep -q 'pei-x86-64'
-
-            if objdump -p "$exe" | grep -qiE 'cygwin1\.dll|msys-2\.0\.dll'; then
-              echo "Unexpected Cygwin/MSYS runtime dependency: $exe" >&2
-              exit 1
-            fi
-          done
-
-          echo "All three x64 PE executables passed verification."
-
-      - name: Upload Windows binaries
+      # 8. 上传编译结果
+      - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: f2fs-tools-mingw64-ucrt-x64
-          path: |
-            bin/make_f2fs.exe
-            bin/sload_f2fs.exe
-            bin/fsck.f2fs.exe
+          name: f2fs-tools-cygwin-x64
+          path: f2fs-tools-cygwin-x64.zip
+          compression-level: 9
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 30
