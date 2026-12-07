@@ -27,18 +27,23 @@ jobs:
           fetch-depth: 0
 
       # 2. 安装 Cygwin 编译环境
+
       - name: Setup Cygwin
-        uses: cygwin/cygwin-install-action@v5
+        uses: cygwin/cygwin-install-action@v6
         with:
+          platform: x86_64
+          install-dir: D:\cygwin
+          site: https://mirrors.kernel.org/sourceware/cygwin/
           packages: |
             git
             make
             clang
             libc++-devel
 
+
       # 3. 初始化依赖
       - name: Initialize dependencies
-        shell: C:\cygwin\bin\bash.exe --login -eo pipefail '{0}'
+        shell: D:\cygwin\bin\bash.exe --login -o igncr -eo pipefail '{0}'
         run: |
           cd "$(cygpath -u "$GITHUB_WORKSPACE")"
 
@@ -57,7 +62,7 @@ jobs:
 
       # 4. 检查编译环境
       - name: Check toolchain
-        shell: C:\cygwin\bin\bash.exe --login -eo pipefail '{0}'
+        shell: D:\cygwin\bin\bash.exe --login -o igncr -eo pipefail '{0}'
         run: |
           cd "$(cygpath -u "$GITHUB_WORKSPACE")"
 
@@ -69,7 +74,7 @@ jobs:
 
       # 5. 编译
       - name: Build F2FS Tools
-        shell: C:\cygwin\bin\bash.exe --login -eo pipefail '{0}'
+        shell: D:\cygwin\bin\bash.exe --login -o igncr -eo pipefail '{0}'
         run: |
           cd "$(cygpath -u "$GITHUB_WORKSPACE")"
 
@@ -78,7 +83,7 @@ jobs:
 
       # 6. 检查输出
       - name: Verify binaries
-        shell: C:\cygwin\bin\bash.exe --login -eo pipefail '{0}'
+        shell: D:\cygwin\bin\bash.exe --login -o igncr -eo pipefail '{0}'
         run: |
           cd "$(cygpath -u "$GITHUB_WORKSPACE")"
 
