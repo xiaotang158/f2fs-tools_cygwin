@@ -39,6 +39,7 @@ jobs:
             make
             clang
             libc++-devel
+            libpcre-devel
 
 
       # 3. 初始化依赖
