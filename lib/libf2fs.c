@@ -1109,6 +1109,7 @@ int get_device_info(int i)
  * \\?\Device\HarddiskVolume5
  *   -> \\?\GLOBALROOT\Device\HarddiskVolume5
  */
+
 static int win_make_device_path(
         const char *file,
         char *win_path,
@@ -1116,6 +1117,9 @@ static int win_make_device_path(
 {
     char converted[WIN_DEVICE_PATH_SIZE];
     const char *src = file;
+    const char *device;
+    const char *object;
+    char *p;
     int n;
 
     if (!file || !win_path || !win_path_size) {
@@ -1124,7 +1128,7 @@ static int win_make_device_path(
     }
 
 #ifdef __CYGWIN__
-    /* Convert Cygwin POSIX paths, including /dev/sdX devices. */
+    /* Convert Cygwin device paths to Win32 paths. */
     if (file[0] == '/') {
         if (cygwin_conv_path(
                 CCP_POSIX_TO_WIN_A,
@@ -1137,17 +1141,41 @@ static int win_make_device_path(
     }
 #endif
 
-    /* Native NT device path supplied by the user. */
-    if (!strncmp(src, "\\\\?\\Device\\", 11)) {
-        n = snprintf(win_path, win_path_size,
-                "\\\\?\\GLOBALROOT\\%s", src + 4);
+    /*
+     * Normalize all NT device path variants:
+     *
+     * \\?\Device\HarddiskVolume5
+     * \\?\GLOBALROOT\Device\HarddiskVolume5
+     * \Device\HarddiskVolume5
+     * \?DeviceHarddiskVolume5
+     *
+     * Result:
+     * \\?\GLOBALROOT\Device\HarddiskVolume5
+     */
+    device = strstr(src, "Device");
 
-    } else if (!strncmp(src, "\\Device\\", 8)) {
-        n = snprintf(win_path, win_path_size,
-                "\\\\?\\GLOBALROOT%s", src);
+    if (device) {
+        object = device + strlen("Device");
 
+        while (*object == '\\' || *object == '/')
+            object++;
+
+        if (!*object) {
+            errno = EINVAL;
+            return -1;
+        }
+
+        n = snprintf(
+                win_path,
+                win_path_size,
+                "\\\\?\\GLOBALROOT\\Device\\%s",
+                object);
     } else {
-        n = snprintf(win_path, win_path_size, "%s", src);
+        n = snprintf(
+                win_path,
+                win_path_size,
+                "%s",
+                src);
     }
 
     if (n < 0 || (size_t)n >= win_path_size) {
@@ -1155,23 +1183,21 @@ static int win_make_device_path(
         return -1;
     }
 
-    /*
-     * CreateFile must receive the volume device name without
-     * a trailing backslash.
-     */
-    if (!strncmp(win_path,
-                "\\\\?\\GLOBALROOT\\Device\\", 22)) {
-        size_t len = strlen(win_path);
-
-        while (len > 0 &&
-                (win_path[len - 1] == '\\' ||
-                 win_path[len - 1] == '/')) {
-            win_path[--len] = '\0';
-        }
+    /* Normalize separators. */
+    for (p = win_path; *p; p++) {
+        if (*p == '/')
+            *p = '\\';
     }
+
+    /* Remove trailing separators. */
+    n = strlen(win_path);
+
+    while (n > 0 && win_path[n - 1] == '\\')
+        win_path[--n] = '\0';
 
     return 0;
 }
+
 
 /*
  * Get disk, partition, volume or regular file size.
