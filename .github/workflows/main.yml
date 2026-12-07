@@ -46,16 +46,20 @@ jobs:
         shell: D:\cygwin\bin\bash.exe --login -o igncr -eo pipefail '{0}'
         run: |
           cd "$(cygpath -u "$GITHUB_WORKSPACE")"
-
+      
+          # 修复 Git dubious ownership
+          git config --global --add safe.directory "$(pwd)"
+      
+          # 初始化子模块
           git submodule update --init --recursive
-
+      
           # 固定 LZ4 版本
           cd lz4
           git fetch origin 214bfb325bd4db112b73859912b919aa35e12d61
           git checkout --detach 214bfb325bd4db112b73859912b919aa35e12d61
-
+      
           cd ..
-
+      
           echo "========== Dependency Versions =========="
           git -C lz4 rev-parse HEAD
           git -C zlib rev-parse HEAD
