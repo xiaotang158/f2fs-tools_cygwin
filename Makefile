@@ -127,7 +127,7 @@ ZLIB_SRC = zlib/adler32.c \
         zlib/zutil.c
 ZLIB_OBJ = $(patsubst %.c,obj/zlib/%.o,$(ZLIB_SRC))
 
-TARGETS = bin/make_f2fs$(EXT) bin/sload_f2fs$(EXT) bin/fsck.f2fs$(EXT)
+TARGETS = bin/make_f2fs$(EXT) bin/sload_f2fs$(EXT) bin/fsck.f2fs$(EXT) bin/resize.f2fs$(EXT)
 ifeq ($(shell uname -o), Cygwin)
 TARGETS += bin/cygwin1.dll
 endif
@@ -241,6 +241,10 @@ bin/fsck.f2fs$(EXT): $(FSCK_F2FS_OBJ) \
 	@$(CXX) $(CXXFLAGS) -o $@ $^ $(LDFLAGS)
 	@echo -e "\033[95m\tSTRIP\t$@\033[0m"
 	@$(STRIP) $(STRIPFLAGS) $@		 
+
+bin/resize.f2fs$(EXT): bin/fsck.f2fs$(EXT)
+	@echo -e "\033[95m\tCOPY\t$@\033[0m"
+	@cp -f $< $@
 
 bin/cygwin1.dll:
 	@mkdir -p `dirname $@`
