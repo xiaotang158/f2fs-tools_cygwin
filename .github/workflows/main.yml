@@ -79,30 +79,55 @@ jobs:
 
 
       # 修复 Cygwin xattr API 参数兼容性
+   
       - name: Patch libselinux xattr
         shell: D:\cygwin\bin\bash.exe --login -o igncr -eo pipefail '{0}'
         run: |
           cd "$(cygpath -u "$GITHUB_WORKSPACE")"
+      
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+      
+          src = Path("libselinux/src")
+      
+          files = [
+              "fgetfilecon.c",
+              "getfilecon.c",
+              "lgetfilecon.c",
+              "fsetfilecon.c",
+              "setfilecon.c",
+              "lsetfilecon.c",
+          ]
+      
+          for name in files:
+              path = src / name
+              data = path.read_text()
+      
+              # 读取接口：删除两个 Linux 专用参数
+              data = re.sub(
+                  r'((?:f?getxattr)\s*\([^;]*?),\s*0\s*,\s*0\s*\)',
+                  r'\1)',
+                  data,
+                  flags=re.S
+              )
+      
+              # 写入接口：删除最后一个 Linux 专用参数
+              data = re.sub(
+                  r'((?:f?setxattr)\s*\([^;]*?),\s*0\s*,\s*0\s*\)',
+                  r'\1, 0)',
+                  data,
+                  flags=re.S
+              )
+      
+              path.write_text(data)
+              print(f"[PATCH] {name}")
+      
+          PY
+      
+          echo "========== Verify fsetfilecon =========="
+          cat libselinux/src/fsetfilecon.c
 
-          cd libselinux/src
-
-          # getxattr / fgetxattr：6 参数改为 4 参数
-          for file in fgetfilecon.c getfilecon.c lgetfilecon.c
-          do
-            sed -i 's/, 0, 0);/);/g' "$file"
-          done
-
-          # setxattr / fsetxattr：6 参数改为 5 参数
-          for file in fsetfilecon.c setfilecon.c lsetfilecon.c
-          do
-            sed -i 's/, 0, 0);/, 0);/g' "$file"
-          done
-
-          echo "========== Verify xattr patch =========="
-
-          grep -nE 'getxattr|setxattr' \
-            fgetfilecon.c getfilecon.c lgetfilecon.c \
-            fsetfilecon.c setfilecon.c lsetfilecon.c
 
 
       # 5. 编译
