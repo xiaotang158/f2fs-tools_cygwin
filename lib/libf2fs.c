@@ -1088,103 +1088,323 @@ int get_device_info(int i)
 	return 0;
 }
 
+
 #else
 
 #include "windows.h"
 #include "winioctl.h"
 
-#if (_WIN32_WINNT >= 0x0500)
-#define HAVE_GET_FILE_SIZE_EX 1
+#ifdef __CYGWIN__
+#include <sys/cygwin.h>
 #endif
 
-static int win_get_device_size(const char *file, uint64_t *device_size)
+#define WIN_DEVICE_PATH_SIZE 32768
+
+/*
+ * Convert input path to a Win32 device path.
+ *
+ * /dev/sdb
+ *   -> \\?\GLOBALROOT\Device\Harddisk1\Partition0
+ *
+ * \\?\Device\HarddiskVolume5
+ *   -> \\?\GLOBALROOT\Device\HarddiskVolume5
+ */
+static int win_make_device_path(
+        const char *file,
+        char *win_path,
+        size_t win_path_size)
 {
-	HANDLE dev;
-	PARTITION_INFORMATION pi;
-	DISK_GEOMETRY gi;
-	DWORD retbytes;
-#ifdef HAVE_GET_FILE_SIZE_EX
-	LARGE_INTEGER filesize;
-#else
-	DWORD filesize;
-#endif /* HAVE_GET_FILE_SIZE_EX */
+    char converted[WIN_DEVICE_PATH_SIZE];
+    const char *src = file;
+    int n;
 
-	dev = CreateFile(file, GENERIC_READ,
-			FILE_SHARE_READ | FILE_SHARE_WRITE ,
-			NULL,  OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL,  NULL);
+    if (!file || !win_path || !win_path_size) {
+        errno = EINVAL;
+        return -1;
+    }
 
-	if (dev == INVALID_HANDLE_VALUE)
-		return EBADF;
-	if (DeviceIoControl(dev, IOCTL_DISK_GET_PARTITION_INFO,
-				&pi, sizeof(PARTITION_INFORMATION),
-				&pi, sizeof(PARTITION_INFORMATION),
-				&retbytes, NULL)) {
+#ifdef __CYGWIN__
+    /* Convert Cygwin POSIX paths, including /dev/sdX devices. */
+    if (file[0] == '/') {
+        if (cygwin_conv_path(
+                CCP_POSIX_TO_WIN_A,
+                file,
+                converted,
+                sizeof(converted)) < 0)
+            return -1;
 
-		*device_size = 	pi.PartitionLength.QuadPart;
+        src = converted;
+    }
+#endif
 
-	} else if (DeviceIoControl(dev, IOCTL_DISK_GET_DRIVE_GEOMETRY,
-				&gi, sizeof(DISK_GEOMETRY),
-				&gi, sizeof(DISK_GEOMETRY),
-				&retbytes, NULL)) {
+    /* Native NT device path supplied by the user. */
+    if (!strncmp(src, "\\\\?\\Device\\", 11)) {
+        n = snprintf(win_path, win_path_size,
+                "\\\\?\\GLOBALROOT\\%s", src + 4);
 
-		*device_size = gi.BytesPerSector *
-			gi.SectorsPerTrack *
-			gi.TracksPerCylinder *
-			gi.Cylinders.QuadPart;
+    } else if (!strncmp(src, "\\Device\\", 8)) {
+        n = snprintf(win_path, win_path_size,
+                "\\\\?\\GLOBALROOT%s", src);
 
-#ifdef HAVE_GET_FILE_SIZE_EX
-	} else if (GetFileSizeEx(dev, &filesize)) {
-		*device_size = filesize.QuadPart;
-	}
-#else
-	} else {
-		filesize = GetFileSize(dev, NULL);
-		if (INVALID_FILE_SIZE != filesize)
-			return -1;
-		*device_size = filesize;
-	}
-#endif /* HAVE_GET_FILE_SIZE_EX */
+    } else {
+        n = snprintf(win_path, win_path_size, "%s", src);
+    }
 
-	CloseHandle(dev);
-	return 0;
+    if (n < 0 || (size_t)n >= win_path_size) {
+        errno = ENAMETOOLONG;
+        return -1;
+    }
+
+    /*
+     * CreateFile must receive the volume device name without
+     * a trailing backslash.
+     */
+    if (!strncmp(win_path,
+                "\\\\?\\GLOBALROOT\\Device\\", 22)) {
+        size_t len = strlen(win_path);
+
+        while (len > 0 &&
+                (win_path[len - 1] == '\\' ||
+                 win_path[len - 1] == '/')) {
+            win_path[--len] = '\0';
+        }
+    }
+
+    return 0;
+}
+
+/*
+ * Get disk, partition, volume or regular file size.
+ */
+static int win_get_device_size(
+        HANDLE dev,
+        uint64_t *device_size)
+{
+    DWORD retbytes = 0;
+
+    GET_LENGTH_INFORMATION length_info;
+    PARTITION_INFORMATION partition_info;
+    DISK_GEOMETRY geometry;
+    LARGE_INTEGER file_size;
+
+    *device_size = 0;
+
+    /* Preferred: disk, partition and volume. */
+    if (DeviceIoControl(
+            dev,
+            IOCTL_DISK_GET_LENGTH_INFO,
+            NULL,
+            0,
+            &length_info,
+            sizeof(length_info),
+            &retbytes,
+            NULL)) {
+
+        if (length_info.Length.QuadPart > 0)
+            *device_size = (uint64_t)length_info.Length.QuadPart;
+    }
+
+    /* Legacy partition information fallback. */
+    if (!*device_size && DeviceIoControl(
+            dev,
+            IOCTL_DISK_GET_PARTITION_INFO,
+            NULL,
+            0,
+            &partition_info,
+            sizeof(partition_info),
+            &retbytes,
+            NULL)) {
+
+        if (partition_info.PartitionLength.QuadPart > 0)
+            *device_size =
+                (uint64_t)partition_info.PartitionLength.QuadPart;
+    }
+
+    /* Physical disk geometry fallback. */
+    if (!*device_size && DeviceIoControl(
+            dev,
+            IOCTL_DISK_GET_DRIVE_GEOMETRY,
+            NULL,
+            0,
+            &geometry,
+            sizeof(geometry),
+            &retbytes,
+            NULL)) {
+
+        *device_size =
+            (uint64_t)geometry.BytesPerSector *
+            geometry.SectorsPerTrack *
+            geometry.TracksPerCylinder *
+            (uint64_t)geometry.Cylinders.QuadPart;
+    }
+
+    /* Regular image file fallback. */
+    if (!*device_size && GetFileSizeEx(dev, &file_size)) {
+        if (file_size.QuadPart > 0)
+            *device_size = (uint64_t)file_size.QuadPart;
+    }
+
+    if (!*device_size) {
+        SetLastError(ERROR_INVALID_DATA);
+        return -1;
+    }
+
+    return 0;
 }
 
 int get_device_info(int i)
 {
-	struct device_info *dev = c.devices + i;
-	uint64_t device_size = 0;
-	int32_t fd = 0;
+    struct device_info *dev = c.devices + i;
 
-	/* Block device target is not supported on Windows. */
-	if (!c.sparse_mode) {
-		if (win_get_device_size(dev->path, &device_size)) {
-			MSG(0, "\tError: Failed to get device size!\n");
-			return -1;
-		}
-	} else {
-		device_size = c.device_size;
-	}
-	if (c.sparse_mode) {
-		fd = open((char *)dev->path, O_WRONLY | O_CREAT | O_TRUNC | O_BINARY, 0644);
-	} else {
-		fd = open((char *)dev->path, O_RDWR | O_BINARY);
-	}
-	if (fd < 0) {
-		MSG(0, "\tError: Failed to open the device!\n");
-		return -1;
-	}
-	dev->fd = fd;
-	dev->total_sectors = device_size / dev->sector_size;
-	c.start_sector = 0;
-	c.sector_size = dev->sector_size;
-	c.sectors_per_blk = F2FS_BLKSIZE / c.sector_size;
-	c.total_sectors += dev->total_sectors;
+    uint64_t device_size = 0;
+    int32_t fd = -1;
 
-	if (c.sparse_mode && f2fs_init_sparse_file())
-		return -1;
-	return 0;
+    HANDLE handle = INVALID_HANDLE_VALUE;
+
+    char win_path[WIN_DEVICE_PATH_SIZE];
+
+    if (!c.sparse_mode) {
+
+        /* Convert input device path. */
+        if (win_make_device_path(
+                (char *)dev->path,
+                win_path,
+                sizeof(win_path))) {
+
+            MSG(0,
+                "\tError: Failed to convert device path! errno=%d\n",
+                errno);
+            return -1;
+        }
+
+        /* Open the actual Windows device. */
+        handle = CreateFileA(
+                win_path,
+                GENERIC_READ | GENERIC_WRITE,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                NULL,
+                OPEN_EXISTING,
+                FILE_ATTRIBUTE_NORMAL,
+                NULL);
+
+        if (handle == INVALID_HANDLE_VALUE) {
+            DWORD error = GetLastError();
+
+            MSG(0,
+                "\tError: Failed to open Windows device! "
+                "Error=%lu, path=%s\n",
+                (unsigned long)error,
+                win_path);
+            return -1;
+        }
+
+        /* Get the actual device size. */
+        if (win_get_device_size(handle, &device_size)) {
+            DWORD error = GetLastError();
+
+            CloseHandle(handle);
+
+            MSG(0,
+                "\tError: Failed to get device size! "
+                "Error=%lu, path=%s\n",
+                (unsigned long)error,
+                win_path);
+            return -1;
+        }
+
+        /*
+         * Allow access to the extended DASD area of volumes.
+         * This is required when checking the last sectors.
+         * Unsupported devices may simply ignore this request.
+         */
+        {
+            DWORD retbytes = 0;
+
+            DeviceIoControl(
+                    handle,
+                    FSCTL_ALLOW_EXTENDED_DASD_IO,
+                    NULL,
+                    0,
+                    NULL,
+                    0,
+                    &retbytes,
+                    NULL);
+        }
+
+    } else {
+        device_size = c.device_size;
+    }
+
+    if (c.sparse_mode) {
+
+        fd = open(
+                (char *)dev->path,
+                O_WRONLY | O_CREAT | O_TRUNC | O_BINARY,
+                0644);
+
+    } else {
+
+#ifdef __CYGWIN__
+        /*
+         * Attach the existing Win32 HANDLE to a Cygwin file descriptor.
+         * Do not open the device a second time.
+         */
+        fd = cygwin_attach_handle_to_fd(
+                (char *)dev->path,
+                -1,
+                handle,
+                O_BINARY,
+                GENERIC_READ | GENERIC_WRITE);
+
+        if (fd < 0) {
+            int saved_errno = errno;
+
+            CloseHandle(handle);
+
+            MSG(0,
+                "\tError: Failed to attach device handle! errno=%d\n",
+                saved_errno);
+            return -1;
+        }
+
+        /* The HANDLE is now owned by the Cygwin file descriptor. */
+        handle = INVALID_HANDLE_VALUE;
+
+#else
+        CloseHandle(handle);
+
+        fd = open((char *)dev->path, O_RDWR | O_BINARY);
+#endif
+    }
+
+    if (fd < 0) {
+        MSG(0, "\tError: Failed to open the device! errno=%d\n",
+                errno);
+        return -1;
+    }
+
+    if (!dev->sector_size) {
+        MSG(0, "\tError: Invalid sector size!\n");
+        close(fd);
+        return -1;
+    }
+
+    dev->fd = fd;
+
+    dev->total_sectors = device_size / dev->sector_size;
+
+    c.start_sector = 0;
+    c.sector_size = dev->sector_size;
+    c.sectors_per_blk = F2FS_BLKSIZE / c.sector_size;
+    c.total_sectors += dev->total_sectors;
+
+    if (c.sparse_mode && f2fs_init_sparse_file())
+        return -1;
+
+    return 0;
 }
 #endif
+
 
 int f2fs_get_device_info(void)
 {
